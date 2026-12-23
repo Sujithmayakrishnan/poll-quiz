@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Poll and Quiz</title><link rel="icon" href="icon-32.png">
+<script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+<style>
+*{box-sizing:border-box}[hidden]{display:none!important}
+html{font-size:clamp(12px,min(2.5vw,4.3vh),44px)}
+body{margin:0;height:100vh;background:#fff;color:#000;font:1rem/1.3 "Times New Roman",Times,serif;display:flex;flex-direction:column;padding:.9rem 1.2rem;overflow:hidden}
+#view{padding:4px;margin:-4px;flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column}
+h1{font-size:1.7rem;line-height:1.2;margin:0 0 .7rem;text-wrap:balance;overflow-wrap:anywhere}
+p{margin:0 0 .6rem}
+footer{border-top:2px solid #000;padding-top:.6rem;margin-top:.6rem;display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
+footer .sp{flex:1;min-width:0}
+button,input,select,textarea{font:inherit;color:#000;background:#fff;border:2px solid #000;border-radius:0;padding:.3rem .7rem;max-width:100%}
+button{font-weight:bold;cursor:pointer;white-space:nowrap}button.main{background:#000;color:#fff}button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid #000;outline-offset:2px}
+.join{display:grid;grid-template-columns:auto minmax(0,1fr);gap:1.4rem;align-items:center;flex:1}
+.qr svg{display:block;width:min(38vw,52vh);height:auto}
+.url{font-size:1.35rem;font-weight:bold;overflow-wrap:anywhere}
+.num{font-size:3.2rem;font-weight:bold;line-height:1;font-variant-numeric:tabular-nums}
+.top{display:flex;gap:1.2rem;justify-content:space-between;align-items:flex-start}
+.top .num{flex:none}
+.opts{flex:1;display:flex;flex-direction:column;justify-content:space-evenly;gap:.4rem}
+.o{display:grid;grid-template-columns:1.4rem minmax(0,1fr) 6.2rem;gap:.1rem .6rem;align-items:baseline;font-size:1.2rem}
+.o .l{font-weight:bold}.o .t{overflow-wrap:anywhere}.o .n{text-align:right;font-variant-numeric:tabular-nums;font-size:1rem}
+.track{grid-column:2/4;height:.75rem;border:2px solid #000}.fill{height:100%;width:0;background:#999;transition:width .5s}
+.o.right .fill{background:#000}.o.right .t{font-weight:bold}
+.mark{border:2px solid #000;font-size:.8rem;padding:0 .4rem;margin-left:.5rem;font-weight:bold;white-space:nowrap}
+.off .track,.off .n{visibility:hidden}
+.cloud{flex:1;min-height:0;position:relative;overflow:hidden}
+.cloud button{position:absolute;left:0;top:0;border:0;padding:0;background:none;line-height:1;transition:transform .5s,font-size .5s}
+.cloud button:hover{text-decoration:line-through}
+table{border-collapse:collapse;width:100%;font-size:1.1rem}td,th{text-align:left;padding:.18rem .5rem;border-bottom:1px solid #000}td:nth-child(n+3),th:nth-child(n+3){text-align:right;font-variant-numeric:tabular-nums}
+form.f{display:grid;grid-template-columns:auto minmax(0,1fr) auto minmax(0,1fr);gap:.4rem .6rem;align-items:center;font-size:.9rem}
+form.f .w{grid-column:2/5}
+#err{font-weight:bold;font-size:.9rem}#err:empty{display:none}
+@media (prefers-reduced-motion:reduce){.fill,.cloud button{transition:none}}
+</style></head><body>
+<div id="view"></div><footer id="bar"></footer>
+<script src="config.js"></script><script src="common.js"></script><script src="qrcode.js"></script>
+<script>
+(function(){
+  var el=PQ.el,$=function(i){return document.getElementById(i)},view=$('view'),bar=$('bar');
+  var L='ABCDEF',key=PQ.get('key'),qid='',Q=[],S=null,screen='',shown='',timer=0,office=false,busy=false,extra=0,gen=0;
+  var err=el('span',{id:'err','class':'sp',role:'status'});
+  var joinUrl=new URL('./',location.href.split(/[?#]/)[0]).href;
+
+  // The chosen question is saved in the presentation. The teacher key is not: it stays on this computer.
+  function saveQ(id){qid=id;if(office){try{var s=Office.context.document.settings;s.set('qid',id);s.saveAsync(function(){})}catch(e){}}else PQ.set('qid',id)}
+  function say(t){err.textContent=t||''}
+  async function api(b){b.key=key;var r=await PQ.call(b);if(!r.ok){var e=new Error(r.error);e.code=r.code;throw e}return r}
+  function btn(t,f,main){return el('button',{'class':main?'main':'',type:'button',onclick:f},t)}
+  function foot(){bar.replaceChildren.apply(bar,[].slice.call(arguments).concat(err))}
+  async function run(f){if(busy)return;busy=true;gen++;say('Working…');[].forEach.call(bar.querySelectorAll('button'),function(b){b.disabled=true});
+    try{await f();say('')}catch(e){if(e.code==='KEY')askKey();say(e.code&&e.code!=='RETRY'?e.message:'Could not reach the server. Try again.')}
+    busy=false;[].forEach.call(bar.querySelectorAll('button'),function(b){b.disabled=false});draw();plan(200)}
+  function mine(){return S&&S.q&&S.q.id===qid}
+  function phase(){if(!mine())return'idle';var n=PQ.now();return n<S.openAt?'ready':!S.closeAt||n<S.closeAt?'open':S.phase==='closed'?'closed':'collecting'}
+
+  function askKey(){
+    screen='key';shown='';clearTimeout(timer);
+    var i=el('input',{id:'k',type:'password',autocomplete:'off'});
+    view.replaceChildren(el('h1',{},'Connect to your Sheet'),el('p',{},'In the Google Sheet, open Poll and Quiz > Show teacher key.'),
+      el('form',{onsubmit:function(e){e.preventDefault();key=i.value.trim();run(start)}},el('label',{'for':'k'},'Teacher key '),i,' ',el('button',{'class':'main'},'Connect')));
+    foot();
+  }
+  async function start(){var r=await Promise.all([api({action:'questions'}),api({action:'live'})]);Q=r[0].questions;S=r[1];PQ.set('key',key);if(!Q.some(function(q){return q.id===qid})&&Q[0])saveQ(Q[0].id);screen='main';shown=''}
+
+  function qr(){var q=qrcode(0,'M');q.addData(joinUrl);q.make();var d=el('div',{'class':'qr'});d.innerHTML=q.createSvgTag({cellSize:4,margin:0,scalable:true});return d}
+  function draw(){
+    if(screen!=='main')return;
+    var p=phase(),k=p+qid+(S?S.round:'')+Q.length;
+    if(k!==shown){shown=k;(p==='idle'?idle:question)(p)}
+    var j=$('joined');if(j)j.textContent=S.joined;
+    if(p==='idle')return;
+    var c=$('clock'),n=PQ.now();
+    c.textContent=p==='ready'?Math.max(1,Math.ceil((S.openAt-n)/1000)):p==='open'&&S.closeAt?Math.max(0,Math.ceil((S.closeAt-n)/1000)):'';
+    $('note').textContent=p==='ready'?'Starting. Look at your phone.':p==='collecting'?'Time is up. Collecting the last answers…':(S.answered||0)+' of '+S.joined+' answered';
+    if(S.q.type==='cloud'){layout();var u=$('unhide');if(u){u.hidden=!S.hidden;u.textContent='Show hidden ('+S.hidden+')'}return}
+    var tot=(S.counts||[]).reduce(function(a,b){return a+b},0);
+    [].forEach.call(view.querySelectorAll('.o'),function(o,i){
+      o.classList.toggle('off',!S.counts);if(!S.counts)return;
+      var pc=tot?Math.round(100*S.counts[i]/tot):0;o.querySelector('.fill').style.width=pc+'%';o.querySelector('.n').textContent=S.counts[i]+' ('+pc+'%)'});
+  }
+  function idle(){
+    var s=el('select',{'aria-label':'Question for this slide',style:'flex:1;min-width:8rem',onchange:function(){saveQ(s.value);shown='';draw()}});
+    Q.forEach(function(q){s.append(el('option',{value:q.id},q.id+' ('+(q.type==='cloud'?'word cloud':q.type)+') '+q.text))});s.value=qid;
+    view.replaceChildren(el('div',{'class':'join'},qr(),el('div',{},el('h1',{},'Join with your PRN'),el('p',{'class':'url'},joinUrl.replace(/^https?:\/\//,'').replace(/\/$/,'')),el('p',{},el('span',{'class':'num',id:'joined'},'0'),' joined'))));
+    foot(s,btn('Start',function(){run(async function(){S=Object.assign(S,await api({action:'open',id:qid}),{answered:0,counts:null,words:null,hidden:0})})},true),btn('Leaderboard',board),btn('More',more));
+  }
+  // Word cloud: biggest words first, each placed at the nearest free spot to the centre.
+  var laid='',pen=document.createElement('canvas').getContext('2d');
+  function layout(){
+    var box=view.querySelector('.cloud');if(!box)return;
+    var W=box.clientWidth,H=box.clientHeight,ws=S.words||[],sig=JSON.stringify([ws,W,H,shown]);
+    if(sig===laid||!W||!H)return;laid=sig;
+    var max=ws.length?ws[0][1]:1,min=ws.length?ws[ws.length-1][1]:1,big=Math.min(H*.3,W*.14),out,s;
+    for(s=1;s>.12;s*=.9){out=place(s);if(out.length===ws.length)break}
+    function place(s){var put=[];
+      for(var i=0;i<ws.length;i++){
+        var f=(ws[i][1]-min)/((max-min)||1),fs=big*s*(max===min?.5:.3+.7*Math.sqrt(f));
+        pen.font='bold '+fs+'px "Times New Roman",Times,serif';
+        var w=pen.measureText(ws[i][0]).width+fs*.3,h=fs*1.12,ok=null;
+        for(var t=0;t<900&&!ok;t++){var a=t*.35,r=t/900*.75,x=W/2+Math.cos(a)*r*W-w/2,y=H/2+Math.sin(a)*r*H-h/2;
+          if(x<0||y<0||x+w>W||y+h>H)continue;
+          if(!put.some(function(b){return x<b.x+b.w&&b.x<x+w&&y<b.y+b.h&&b.y<y+h}))ok={x:x,y:y,w:w,h:h,fs:fs}}
+        if(!ok)return put;put.push(ok)}
+      return put}
+    var old={};[].forEach.call(box.querySelectorAll('button'),function(b){old[b.dataset.w]=b});
+    out.forEach(function(o,i){var k=ws[i][0].toLowerCase(),b=old[k];delete old[k];
+      if(!b){b=btn(ws[i][0],function(){hideWord({word:k})});b.dataset.w=k;box.append(b)}
+      b.title=ws[i][1]+' answered. Press to hide.';b.style.fontSize=o.fs+'px';b.style.transform='translate('+(o.x+o.fs*.15)+'px,'+(o.y+o.fs*.06)+'px)'});
+    Object.keys(old).forEach(function(k){old[k].remove()});
+  }
+  function hideWord(b){run(async function(){S=await api(Object.assign({action:'hideWord',round:S.round},b))})}
+  function question(p){
+    var cloud=S.q.type==='cloud';
+    var box=el('div',{'class':'opts'});
+    S.q.options.forEach(function(o,i){var right=S.correct===i;box.append(el('div',{'class':'o off'+(right?' right':'')},el('span',{'class':'l'},L[i]),el('span',{'class':'t'},o,right?el('span',{'class':'mark'},'Correct'):null),el('span',{'class':'n'}),el('div',{'class':'track'},el('div',{'class':'fill'}))))});
+    if(cloud){box=el('div',{'class':'cloud'});laid=''}
+    view.replaceChildren(el('div',{'class':'top'},el('h1',{},S.q.text),el('div',{'class':'num',id:'clock',role:'timer'})),box);
+    var note=el('span',{id:'note'}),un=cloud?btn('Show hidden',function(){hideWord({showAll:true})}):null;if(un){un.id='unhide';un.hidden=true}
+    if(p==='closed')foot.apply(null,[note,cloud?un:btn('Leaderboard',board,true),btn('Join screen',function(){S.q=null;hide=S.round;draw()})]);
+    else if(p==='open')foot(note,btn('End now',function(){run(async function(){Object.assign(S,await api({action:'close'}))})},true),un||'');
+    else foot(note);
+  }
+  var hide=-1;
+  function board(){run(async function(){
+    var r=await api({action:'leaderboard'});screen='board';
+    var t=el('table',{},el('tr',{},el('th',{},'Rank'),el('th',{},'Name'),el('th',{},'Marks'),el('th',{},'Time')));
+    r.top.forEach(function(x,i){t.append(el('tr',{},el('td',{},String(i+1)),el('td',{},x.name),el('td',{},x.marks+' / '+r.asked),el('td',{},x.time.toFixed(1)+' s')))});
+    view.replaceChildren(el('h1',{},'Leaderboard'),r.top.length?t:el('p',{},'No quiz marks in this session yet.'));
+    foot(btn('Back',back,true))})}
+  function back(){screen='main';shown='';say('');draw();plan(0)}
+  function more(){
+    screen='more';var u=el('input',{id:'fu',autocomplete:'off'});
+    view.replaceChildren(el('h1',{},'More'),
+      el('p',{},btn('Add a question',add),' ',btn('Reload questions',function(){run(async function(){Q=(await api({action:'questions'})).questions;back()})})),
+      el('p',{},el('label',{'for':'fu'},'Free a PRN for a new phone '),u,' ',btn('Free',function(){run(async function(){await api({action:'freeUser',username:u.value});u.value='';})})),
+      el('p',{},'A new session clears the joined list and the leaderboard. Earlier marks stay in the Sheet.'),el('p',{},btn('Start new session',function(e){
+        var b=e.target;if(b.dataset.sure){run(async function(){S=await api({action:'newSession'});S.joined=0;back()})}else{b.dataset.sure=1;b.textContent='Press again to confirm'}})));
+    foot(btn('Back',back,true));
+  }
+  function add(){
+    screen='add';var I={};function f(id,label,a){I[id]=el('input',Object.assign({id:'i'+id,autocomplete:'off'},a||{}));return[el('label',{'for':'i'+id},label),I[id]]}
+    var type=el('select',{id:'ity'},el('option',{value:'quiz'},'Quiz'),el('option',{value:'poll'},'Poll'),el('option',{value:'cloud'},'Word cloud')),cor=el('select',{id:'ico'});
+    [].forEach.call(L,function(x){cor.append(el('option',{},x))});type.onchange=function(){cor.disabled=type.value!=='quiz';[].forEach.call(L,function(x){I[x].disabled=type.value==='cloud'});if(type.value==='cloud'&&I.s.value==='30')I.s.value='60'};
+    var form=el('form',{'class':'f',onsubmit:function(e){e.preventDefault()}});
+    form.append.apply(form,[].concat(f('q','Question',{'class':'w'}),f('A','A'),f('B','B'),f('C','C'),f('D','D'),f('E','E'),f('F','F'),
+      [el('label',{'for':'ity'},'Type'),type,el('label',{'for':'ico'},'Correct'),cor],f('s','Seconds',{type:'number',min:'0',max:'3600',value:'30'}),f('co','CO (optional)')));
+    view.replaceChildren(el('h1',{},'Add a question'),form,el('p',{style:'margin-top:.5rem;font-size:.9rem'},'Set seconds to 0 for no time limit.'));
+    foot(btn('Save question',function(){
+      var o=[].map.call(L,function(x){return type.value==='cloud'?'':I[x].value.trim()}),last=o.map(Boolean).lastIndexOf(true);
+      if(o.slice(0,last+1).some(function(x){return!x})){say('Fill the options in order, without gaps.');return}
+      run(async function(){var r=await api({action:'addQuestion',type:type.value,text:I.q.value,options:o,correct:cor.value,seconds:I.s.value,co:I.co.value});Q=r.questions;saveQ(r.id);back()})},true),btn('Cancel',back));
+  }
+  function plan(ms){clearTimeout(timer);if(screen!=='main')return;var p=phase();
+    if(p!=='closed')extra=0;
+    timer=setTimeout(poll,ms!==undefined?ms:p==='idle'?6000:p==='closed'?(extra++<4?2500:15000):2000)}
+  async function poll(){var g=gen;
+    try{var r=await api({action:'live'});if(g!==gen||busy)return;
+      if(r.round===hide&&r.session===S.session)r.q=null;else hide=-1;
+      S=r;if(screen==='main'){if(err.textContent==='Connection lost. Trying again…')say('');draw()}}
+    catch(e){if(e.code==='KEY'){askKey();return}if(g===gen&&!busy)say('Connection lost. Trying again…')}
+    if(g===gen)plan()}
+  setInterval(function(){if(S)draw()},250);
+
+  var begun=false;
+  function begin(){if(begun)return;begun=true;
+    if(!window.PQ_API){view.replaceChildren(el('h1',{},'Setup is not finished'),el('p',{},'Paste your Apps Script web app address into config.js.'));foot();return}
+    if(key)run(async function(){try{await start()}catch(e){if(e.code!=='KEY'){screen='';view.replaceChildren(el('h1',{},'Not connected'));foot(btn('Try again',function(){begun=false;begin()},true))}throw e}});else askKey()}
+  if(window.Office&&Office.onReady){Office.onReady(function(i){if(i&&i.host){office=true;try{qid=Office.context.document.settings.get('qid')||''}catch(e){}}else qid=PQ.get('qid');begin()});
+    setTimeout(function(){if(!begun){qid=PQ.get('qid');begin()}},6000)}
+  else{qid=PQ.get('qid');begin()}
+})();
+</script></body></html>

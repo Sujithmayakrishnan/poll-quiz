@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Join Poll and Quiz</title><link rel="icon" href="icon-32.png">
+<style>
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:#fff;color:#000;font:20px/1.4 "Times New Roman",Times,serif;min-height:100dvh}
+main{max-width:34rem;margin:0 auto;padding:16px 16px 40px}
+header{border-bottom:2px solid #000;padding-bottom:8px;margin-bottom:24px;display:flex;justify-content:space-between;gap:12px;font-size:18px}
+header b{overflow-wrap:anywhere}
+h1{font-size:30px;line-height:1.2;margin:0 0 16px;text-wrap:balance;overflow-wrap:anywhere}
+label{display:block;margin-bottom:6px}
+input{width:100%;font:24px "Times New Roman",Times,serif;padding:12px;border:2px solid #000;border-radius:0;background:#fff;color:#000}
+button{font:bold 22px "Times New Roman",Times,serif;min-height:56px;width:100%;padding:12px 16px;border:2px solid #000;border-radius:0;background:#fff;color:#000;cursor:pointer;touch-action:manipulation}
+button.main{background:#000;color:#fff;margin-top:16px}
+button:focus-visible,input:focus-visible{outline:3px solid #000;outline-offset:3px}
+.opt{display:flex;gap:14px;text-align:left;margin-bottom:12px;align-items:baseline;overflow-wrap:anywhere}
+.opt span:last-child{min-width:0}
+.opt.sel{background:#000;color:#fff}.opt:disabled{cursor:default}.opt:disabled:not(.sel){color:#444;border-color:#777}
+.words input{margin-bottom:12px}.mine{font-size:24px;font-weight:bold;overflow-wrap:anywhere}
+.big{font-size:88px;line-height:1;font-weight:bold;font-variant-numeric:tabular-nums}
+#msg{min-height:1.5em;margin-top:14px;font-weight:bold}
+#link{background:none;border:0;text-decoration:underline;font-weight:normal;font-size:18px;width:auto;padding:0;min-height:44px}
+</style></head><body><main>
+<header><b id="who">Poll and Quiz</b><span id="time" role="timer"></span></header>
+<section id="view"></section><p id="msg" role="status"></p><button id="link" hidden>Use a different PRN</button>
+</main>
+<script src="config.js"></script><script src="common.js"></script>
+<script>
+(function(){
+  var el=PQ.el,$=function(i){return document.getElementById(i)},view=$('view'),msg=$('msg');
+  var me={user:PQ.get('user'),token:'',session:''},S=null,sent={},shown='',timer=0,busy=false,gen=0;
+  var device=PQ.get('device');
+  if(!/^[a-z0-9]{8,40}$/.test(device)){var a=new Uint8Array(12);crypto.getRandomValues(a);device=[].map.call(a,function(x){return ('0'+x.toString(16)).slice(-2)}).join('');PQ.set('device',device)}
+  try{sent=JSON.parse(PQ.get('sent')||'{}')}catch(e){}
+  function say(t){msg.textContent=t||''}
+  function phase(){if(!S||!S.q)return'idle';var n=PQ.now();return n<S.openAt?'ready':!S.closeAt||n<S.closeAt?'open':S.phase==='closed'?'closed':'collecting'}
+  function rkey(){return S.session+'|'+S.round}
+
+  function joinForm(){
+    shown='join';me.token='';$('who').textContent='Poll and Quiz';$('time').textContent='';$('link').hidden=true;
+    var i=el('input',{id:'u',autocomplete:'off',autocapitalize:'characters',spellcheck:'false',maxlength:'60',required:true});i.value=me.user;
+    var b=el('button',{'class':'main'},'Join');
+    view.replaceChildren(el('h1',{},'Join your class'),el('form',{onsubmit:function(e){e.preventDefault();me.user=i.value.replace(/\s+/g,'');if(me.user)join(b)}},el('label',{'for':'u'},'PRN number'),i,b));
+  }
+  async function join(b){
+    if(busy)return;busy=true;if(b){b.disabled=true;b.textContent='Joining…'}say('');
+    var g=gen;
+    for(var n=0;;n++){
+      try{
+        var r=await PQ.call({action:'join',username:me.user,device:device});
+        if(g!==gen){busy=false;return}
+        if(r.ok){me={user:r.username,token:r.token,session:r.session};PQ.set('user',me.user);S=r.state;busy=false;say('');$('who').textContent=me.user;$('link').hidden=false;shown='';draw();plan();return}
+        if(r.code!=='RETRY'){busy=false;joinForm();say(r.error);return}
+      }catch(e){}
+      say('The server is busy. Trying again…');
+      await PQ.sleep(Math.min(8000,700*Math.pow(1.7,n))*(.5+Math.random()));
+    }
+  }
+  function draw(){
+    if(!me.token)return;
+    var p=phase(),k=p+(S.q?rkey():'')+(S.q&&sent[rkey()]!==undefined?'s'+sent[rkey()]:'');
+    if(p==='ready')$('time').textContent='';
+    else if(p==='open'&&S.closeAt){var left=Math.max(0,Math.ceil((S.closeAt-PQ.now())/1000));$('time').textContent=left+' s left'}
+    else $('time').textContent='';
+    if(p==='ready'){var c=$('count');if(c&&shown===k)c.textContent=Math.max(1,Math.ceil((S.openAt-PQ.now())/1000))}
+    if(k===shown)return;shown=k;say('');
+    if(p==='idle'){view.replaceChildren(el('h1',{},'You have joined'),el('p',{},'Keep this page open. The question will appear here.'));return}
+    if(p==='ready'){view.replaceChildren(el('h1',{},'Get ready'),el('p',{'class':'big',id:'count'},String(Math.max(1,Math.ceil((S.openAt-PQ.now())/1000)))));return}
+    var mine=sent[rkey()],box=el('div',{});
+    if(S.q.type==='cloud'){cloud(p,mine);return}
+    S.q.options.forEach(function(o,i){box.append(el('button',{'class':'opt'+(mine===i?' sel':''),disabled:p!=='open'||mine!==undefined,'aria-pressed':String(mine===i),onclick:function(){answer(i)}},el('span',{},'ABCDEF'[i]),el('span',{},o)))});
+    view.replaceChildren(el('h1',{},S.q.text),box);
+    if(p==='open')say(mine===undefined?'':'Your answer '+'ABCDEF'[mine]+' is saved.');
+    else if(p==='collecting')say(mine===undefined?'Time is up.':'Time is up. Your answer '+'ABCDEF'[mine]+' is saved.');
+    else if(S.correct===null)say(mine===undefined?'This poll has closed.':'Thank you. The poll has closed.');
+    else say((mine===undefined?'You did not answer. ':mine===S.correct?'Correct. ':'Not correct. ')+'The answer is '+'ABCDEF'[S.correct]+'.');
+  }
+  function cloud(p,mine){
+    var h=el('h1',{},S.q.text);
+    if(mine!==undefined){view.replaceChildren(h,el('p',{'class':'mine'},mine.join(', ')));say(p==='open'?'Your answer is saved. Look at the screen.':'Thank you. This question has closed.');return}
+    if(p!=='open'){view.replaceChildren(h);say(p==='collecting'?'Time is up.':'This question has closed.');return}
+    var I=[0,1,2].map(function(n){return el('input',{id:'w'+n,maxlength:'30',autocomplete:'off','aria-label':'Answer '+(n+1)+(n?' (optional)':''),placeholder:n?'Another word (optional)':'Your word'})});
+    view.replaceChildren(h,el('form',{'class':'words',onsubmit:function(e){e.preventDefault();
+      var w=I.map(function(x){return x.value.trim()}).filter(Boolean);
+      if(!w.length){say('Type at least one word.');I[0].focus();return}answer(w)}},el('p',{},'Type up to three words or short phrases.'),I[0],I[1],I[2],el('button',{'class':'main'},'Send')));
+  }
+  async function answer(i){
+    var words=Array.isArray(i);
+    var g=gen,round=S.round,k=rkey(),end=S.closeAt?S.closeAt+S.graceMs:Infinity;
+    [].forEach.call(view.querySelectorAll('.opt'),function(b,j){b.disabled=true;if(j===i)b.classList.add('sel')});
+    [].forEach.call(view.querySelectorAll('.words input,.words button'),function(b){b.disabled=true});
+    say('Sending…');
+    for(var n=0;;n++){
+      try{
+        var r=await PQ.call({action:'answer',username:me.user,device:device,token:me.token,round:round,choice:words?null:i,words:words?i:null},12000);
+        if(g!==gen)return;
+        if(r.ok){sent={};sent[k]=i;PQ.set('sent',JSON.stringify(sent));draw();plan();return}
+        if(r.code==='EMPTY'){shown='';draw();say(r.error);return}
+        if(r.code==='REJOIN'){joinForm();join();return}
+        if(r.code!=='RETRY'&&r.code!=='EARLY'){if(S.round===round){say(r.error+' Your answer was not saved.');refresh()}return}
+      }catch(e){}
+      if(g!==gen||S.round!==round)return;
+      if(PQ.now()>end){say('Your answer could not be sent. Tell your teacher.');return}
+      say('Still sending. Keep this page open…');
+      await PQ.sleep(Math.min(4000,500*Math.pow(1.6,n))*(.5+Math.random()));
+    }
+  }
+  // Google runs at most 30 requests at a time, so phones check only when there is something to learn.
+  function wait(){
+    var p=phase(),n=PQ.now(),r=Math.random();
+    if(p==='ready')return S.openAt-n+300;                                  // then re-plan, no request
+    if(p==='open'&&S.closeAt&&sent[rkey()]===undefined)return S.closeAt-n+50;
+    if(p==='open')return Math.min(9000+r*2500,S.closeAt?Math.max(50,S.closeAt-n+50):1e9);
+    if(p==='collecting')return Math.max(0,S.closeAt+S.graceMs-n)+300+r*2500;
+    return 5500+r*2000;
+  }
+  function plan(){clearTimeout(timer);if(!me.token)return;var before=phase();timer=setTimeout(function(){
+    if((before==='ready'||before==='open')&&phase()!==before){draw();plan()}else refresh()},wait())}
+  async function refresh(){
+    clearTimeout(timer);var g=gen;
+    try{var r=await PQ.call({action:'state'});if(g!==gen||!me.token)return;
+      if(r.ok){
+        if(r.session!==me.session){await PQ.sleep(Math.random()*4000);if(g===gen)join();return}
+        S=r;draw()}
+    }catch(e){}
+    if(g===gen)plan();
+  }
+  $('link').onclick=function(){gen++;clearTimeout(timer);S=null;busy=false;joinForm();say('')};
+  document.addEventListener('visibilitychange',function(){if(!document.hidden&&me.token)refresh()});
+  setInterval(function(){if(me.token)draw()},250);
+  joinForm();
+  if(!window.PQ_API){view.replaceChildren(el('h1',{},'Setup is not finished'),el('p',{},'The web app address is missing in config.js.'))}
+  else if(me.user)join();
+})();
+</script></body></html>
